@@ -24,6 +24,7 @@ extension QUICProtocol {
         let options = Self.options()
 
         options.connectionOptions.initialMaxData = UInt64(config.initialMaxData)
+        options.connectionOptions.useFixedReceiveWindows = config.useFixedReceiveWindows
         options.connectionOptions.initialMaxStreamDataBidirectionalLocal = UInt64(config.initialMaxStreamDataBidiLocal)
         options.connectionOptions.initialMaxStreamDataBidirectionalRemote = UInt64(
             config.initialMaxStreamDataBidiRemote

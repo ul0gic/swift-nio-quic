@@ -151,6 +151,8 @@ public struct QUICConfiguration: Sendable {
 
     /// How many bytes the peer may initially send on the connection. Defaults to 16 MiB.
     public var initialMaxData: Int = 16_777_216
+    /// Keep the initial receive windows when renewing connection and stream credit.
+    public var useFixedReceiveWindows: Bool = false
     /// How many bytes the peer may initially send on each bidirectional stream opened locally. Defaults to 2 MiB.
     public var initialMaxStreamDataBidiLocal: Int = 2_097_152
     /// How many bytes the peer may initially send on each bidirectional stream it opens. Defaults to 2 MiB.
