@@ -56,10 +56,10 @@ let package = Package(
         .package(url: "https://github.com/apple/swift-nio-quic-helpers.git", .upToNextMinor(from: "0.1.3")),
         .package(
             url: "https://github.com/ul0gic/swift-network-evolution.git",
-            revision: "88dcaab5684210799273c89693937415eae24f3d",
+            exact: "0.9.1-swift-mitm.1",
             traits: swiftNetworkTraits
         ),
-        .package(url: "https://github.com/ul0gic/swift-tls.git", revision: "137eefa1bdb00b6499fc66626f5ff67169caabd4"),
+        .package(url: "https://github.com/ul0gic/swift-tls.git", exact: "0.2.3-swift-mitm.1"),
     ],
     targets: [
         .executableTarget(
