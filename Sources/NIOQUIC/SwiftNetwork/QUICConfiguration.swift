@@ -162,6 +162,10 @@ public struct QUICConfiguration: Sendable {
     /// How many unidirectional streams the peer may open concurrently. Defaults to 8.
     public var initialMaxStreamsUni: Int = 8
 
+    /// Maximum bytes a stream channel receives from the transport in one read. Must be positive.
+    /// Defaults to `Int.max`. This does not change flow control or apply to the stream table.
+    public var maxStreamChannelReadBytes: Int = .max
+
     /// The max idle timeout for the connection. Defaults to 30 seconds.
     public var maxIdleTimeout: Duration = .milliseconds(30000)
     /// The interval at which to send keep-alives. Defaults to `nil`, no keep-alives.

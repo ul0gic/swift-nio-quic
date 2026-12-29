@@ -108,6 +108,7 @@ final class SwiftNetworkQUICConnection<Consumer: QUICStreamConsumer & ~Copyable>
     /// The calls into NIO and consumer code queued while the event context is held. Every entry point
     /// in this file acquires the context through it.
     private let callouts: QUICCallouts
+    private let maxStreamChannelReadBytes: Int
     let localAddress: SocketAddress
     // The address of the active path, shared with this connection's channels.
     let remoteAddress: SendableAddress
@@ -352,6 +353,11 @@ final class SwiftNetworkQUICConnection<Consumer: QUICStreamConsumer & ~Copyable>
         logger: Logger,
         usesStreamTable: Bool
     ) throws {
+        guard configuration.maxStreamChannelReadBytes > 0 else {
+            throw QUICError.invalidConfiguration
+        }
+        self.maxStreamChannelReadBytes = configuration.maxStreamChannelReadBytes
+
         switch mode {
         case .client:
             self.role = .client
@@ -490,6 +496,7 @@ final class SwiftNetworkQUICConnection<Consumer: QUICStreamConsumer & ~Copyable>
                 connectionChannel: nil,
                 eventLoop: self.eventLoop,
                 callouts: callouts,
+                maxReadBytes: self.maxStreamChannelReadBytes,
                 keepAliveInterval: configuration.keepAliveInterval
             )
 
@@ -729,7 +736,8 @@ final class SwiftNetworkQUICConnection<Consumer: QUICStreamConsumer & ~Copyable>
                 listenerProtocol: self.streamListenerLinkage,
                 connectionChannel: connectionChannel,
                 eventLoop: connectionChannel.eventLoop,
-                callouts: self.callouts
+                callouts: self.callouts,
+                maxReadBytes: self.maxStreamChannelReadBytes
             )
         else {
             fatalError("Could not create a new outbound stream handler")
@@ -867,6 +875,7 @@ final class SwiftNetworkQUICConnection<Consumer: QUICStreamConsumer & ~Copyable>
                 localAddress: self.localAddress,
                 connectionChannel: connectionChannel,
                 callouts: self.callouts,
+                maxReadBytes: self.maxStreamChannelReadBytes,
                 in: &eventContext
             )
         }
@@ -2045,6 +2054,10 @@ extension SwiftNetworkQUICConnection where Consumer: ~Copyable {
 
         func disconnected(error: NetworkError?, in eventContext: inout NetworkContext.EventContext) {
             self.connection.handleConnectionDisconnected(error: error, in: &eventContext)
+        }
+
+        var maxStreamChannelReadBytes: Int {
+            self.connection.maxStreamChannelReadBytes
         }
 
         func newInboundStream(_ handler: QUICChannelStreamHandler) {

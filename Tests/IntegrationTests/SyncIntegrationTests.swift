@@ -708,14 +708,21 @@ final class ReadCollectorHandler: ChannelInboundHandler, Sendable {
 
     private let responseBuffer: NIOLockedValueBox<ByteBuffer>
     private let gotResponsePromise: EventLoopPromise<Void>
+    private let maxReadBytes: Int
 
-    init(responseBuffer: NIOLockedValueBox<ByteBuffer>, gotResponsePromise: EventLoopPromise<Void>) {
+    init(
+        responseBuffer: NIOLockedValueBox<ByteBuffer>,
+        gotResponsePromise: EventLoopPromise<Void>,
+        maxReadBytes: Int = .max
+    ) {
         self.responseBuffer = responseBuffer
         self.gotResponsePromise = gotResponsePromise
+        self.maxReadBytes = maxReadBytes
     }
 
     func channelRead(context: ChannelHandlerContext, data: NIOAny) {
         let buffer = self.unwrapInboundIn(data)
+        XCTAssertLessThanOrEqual(buffer.readableBytes, self.maxReadBytes)
         _ = self.responseBuffer.withLockedValue { $0.writeImmutableBuffer(buffer) }
         context.fireChannelRead(data)
     }
@@ -898,6 +905,57 @@ final class SyncIntegrationTests: XCTestCase {
         var serverLogger = Logger(label: "Server")
         serverLogger.logLevel = .info
         return (serverLogger, clientLogger)
+    }
+
+    func testStreamChannelReadLimit() async throws {
+        let group = MultiThreadedEventLoopGroup.singleton
+        let loggers = self.getChannelLoggers()
+        let host = "127.0.0.1"
+        let limit = 5
+        let received = NIOLockedValueBox(ByteBuffer())
+        let end = makePromise(of: Void.self, timeout: .seconds(10))
+        let server = try await createServerChannel(
+            eventLoopGroup: group,
+            host: host,
+            port: 0,
+            logger: loggers.serverLogger,
+            maxStreamChannelReadBytes: limit,
+            keyLogPath: nil,
+            inboundConnectionInitializer: { channel, _ in channel.eventLoop.makeSucceededVoidFuture() },
+            inboundStreamInitializer: { channel in
+                channel.pipeline.addHandler(
+                    ReadCollectorHandler(responseBuffer: received, gotResponsePromise: end, maxReadBytes: limit)
+                )
+            },
+            noMoreConnections: {}
+        ).get()
+        defer { server.close(promise: nil) }
+        let address = try XCTUnwrap(server.localAddress)
+        let client = try await createClientChannel(
+            eventLoopGroup: group,
+            host: host,
+            port: 0,
+            logger: loggers.clientLogger
+        ).get()
+        defer { client.close(promise: nil) }
+        let (_, creator) = try await client.pipeline.handler(type: QUICHandler<QUICStreamChannels>.self).flatMap {
+            $0.createOutboundConnection(
+                serverName: host,
+                remoteAddress: address,
+                connectionInitializer: { channel, _ in channel.eventLoop.makeSucceededVoidFuture() },
+                inboundStreamInitializer: { channel in channel.eventLoop.makeSucceededVoidFuture() }
+            )
+        }.get()
+        let stream = try await creator.createBidirectionalStream { stream in
+            stream.channel.eventLoop.makeSucceededFuture(stream.channel)
+        }.get()
+
+        // Closing output flushes the pending write with FIN on the same frame.
+        let payload = ByteBuffer(string: "123456789")
+        stream.write(payload, promise: nil)
+        try await stream.close(mode: .output)
+        try await end.futureResult.get()
+        XCTAssertEqual(received.withLockedValue { $0 }, payload)
     }
 
     func testHTTP09Requests() async throws {

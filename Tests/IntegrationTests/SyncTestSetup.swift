@@ -41,6 +41,8 @@ func createServerChannel(
     logger: Logger,
     maxDatagramFrameSize: Int = 65535,
     initialPacketSize: InitialPacketSize = .fixed(1200),
+    maxStreamChannelReadBytes: Int = .max,
+    keyLogPath: String? = "/tmp/quic-sync-integration-tests-keylogs",
     udpChannelInitializer: @Sendable @escaping (any Channel) throws -> Void = { _ in },
     inboundConnectionInitializer:
         @Sendable @escaping (any Channel, NIOQUIC.QUICStreamCreator) -> EventLoopFuture<Void>,
@@ -56,7 +58,8 @@ func createServerChannel(
         ),
         applicationProtocols: ["http/0.9"]
     )
-    quicConfiguration.keyLogPath = "/tmp/quic-sync-integration-tests-keylogs"
+    quicConfiguration.keyLogPath = keyLogPath
+    quicConfiguration.maxStreamChannelReadBytes = maxStreamChannelReadBytes
     quicConfiguration.maxDatagramFrameSize = maxDatagramFrameSize
     quicConfiguration.initialPacketSize = initialPacketSize
     return createQUICChannel(

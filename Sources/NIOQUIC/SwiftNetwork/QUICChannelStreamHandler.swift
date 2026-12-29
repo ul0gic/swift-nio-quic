@@ -102,6 +102,7 @@ final class QUICChannelStreamHandler: ExternalInboundStreamLinkage, @unchecked S
     #if DEBUG
     private var logPrefix: String = ""
     #endif
+    private let maxReadBytes: Int
     private var bufferedReadData: ByteBuffer = ByteBuffer()
     private var bufferedWriteData: TinyArray<ByteBuffer> = []
     /// Stores as a UInt16 to reduce the memory footprint
@@ -149,6 +150,7 @@ final class QUICChannelStreamHandler: ExternalInboundStreamLinkage, @unchecked S
         localAddress: SocketAddress?,
         connectionChannel: any Channel,
         callouts: QUICCallouts,
+        maxReadBytes: Int,
         keepAliveInterval: Duration? = nil,
         in eventContext: inout NetworkContext.EventContext
     ) {
@@ -156,6 +158,7 @@ final class QUICChannelStreamHandler: ExternalInboundStreamLinkage, @unchecked S
         self.streamID = streamID
         self.logger = logger
         self.callouts = callouts
+        self.maxReadBytes = maxReadBytes
         self._remoteAddress = remoteAddress
         self._localAddress = localAddress
         self.context = parameters.context
@@ -193,6 +196,7 @@ final class QUICChannelStreamHandler: ExternalInboundStreamLinkage, @unchecked S
         connectionChannel: (any Channel)?,
         eventLoop: any EventLoop,
         callouts: QUICCallouts,
+        maxReadBytes: Int,
         keepAliveInterval: Duration? = nil
     ) {
         #if DEBUG
@@ -205,6 +209,7 @@ final class QUICChannelStreamHandler: ExternalInboundStreamLinkage, @unchecked S
         self.streamID = streamID
         self.logger = logger
         self.callouts = callouts
+        self.maxReadBytes = maxReadBytes
         self._remoteAddress = remoteAddress
         self._localAddress = localAddress
         self.context = parameters.context
@@ -1049,7 +1054,7 @@ final class QUICChannelStreamHandler: ExternalInboundStreamLinkage, @unchecked S
             case .proceed(let linkage, let identifier):
                 frameArray = try linkage.invokeReceiveStreamData(
                     minimumBytes: 1,
-                    maximumBytes: Int.max,
+                    maximumBytes: self.maxReadBytes,
                     for: identifier,
                     in: &eventContext
                 )

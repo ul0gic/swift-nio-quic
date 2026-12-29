@@ -252,6 +252,7 @@ final class QUICChannelNewFlowHandler<Consumer: QUICStreamConsumer & ~Copyable>:
                 localAddress: self.localAddress,
                 connectionChannel: connectionChannel,
                 callouts: self.callouts,
+                maxReadBytes: self.connectionView.maxStreamChannelReadBytes,
                 keepAliveInterval: self.keepAliveInterval,
                 in: &eventContext
             )
