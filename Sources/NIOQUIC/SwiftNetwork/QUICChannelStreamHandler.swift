@@ -49,6 +49,14 @@ public struct QUICStreamWriteRetentionOption: ChannelOption {
     public init() {}
 }
 
+/// Maximum bytes to take from the transport on the next and subsequent stream reads.
+@available(anyAppleOS 27, *)
+public struct QUICStreamReadLimitOption: ChannelOption {
+    public typealias Value = Int
+
+    public init() {}
+}
+
 /// `QUICChannelStreamHandler` is the bridge between SwiftNetwork and our code on the application-side;
 /// one `QUICChannelStreamHandler` exists for each QUIC stream.
 @available(anyAppleOS 27, *)
@@ -111,7 +119,7 @@ final class QUICChannelStreamHandler: ExternalInboundStreamLinkage, @unchecked S
     #if DEBUG
     private var logPrefix: String = ""
     #endif
-    private let maxReadBytes: Int
+    private var maxReadBytes: Int
     private var bufferedReadData: ByteBuffer = ByteBuffer()
     private var writeRetention: QUICStreamWriteRetentionOption.Value = nil
     private var bufferedWriteData: TinyArray<PendingWrite> = []
@@ -1317,6 +1325,10 @@ extension QUICChannelStreamHandler: Channel, ChannelCore {
     @inlinable
     func _getOption0<Option: ChannelOption>(_ option: Option) throws -> Option.Value {
         self.eventLoop.preconditionInEventLoop()
+        if option is QUICStreamReadLimitOption {
+            guard let limit = self.maxReadBytes as? Option.Value else { throw ChannelError.operationUnsupported }
+            return limit
+        }
         if option is QUICStreamWriteRetentionOption {
             guard let value = self.writeRetention as? Option.Value else { throw ChannelError.operationUnsupported }
             return value
@@ -1345,6 +1357,11 @@ extension QUICChannelStreamHandler: Channel, ChannelCore {
     @inlinable
     func _setOption0<Option: ChannelOption>(_ option: Option, value: Option.Value) throws {
         self.eventLoop.preconditionInEventLoop()
+        if option is QUICStreamReadLimitOption {
+            guard let limit = value as? Int, limit > 0 else { throw ChannelError.operationUnsupported }
+            self.maxReadBytes = limit
+            return
+        }
         if option is QUICStreamWriteRetentionOption {
             guard let observer = value as? QUICStreamWriteRetentionOption.Value else {
                 throw ChannelError.operationUnsupported
