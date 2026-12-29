@@ -12,6 +12,7 @@
 //
 //===----------------------------------------------------------------------===//
 
+import NIOConcurrencyHelpers
 import NIOCore
 import NIOQUICHelpers
 import XCTest
@@ -20,6 +21,55 @@ import XCTest
 
 @available(anyAppleOS 27, *)
 final class AsyncStreamingTests: XCTestCase {
+
+    func testWriteRetentionUntilResetWithoutPeerCredit() async throws {
+        enum BudgetError: Error { case full }
+
+        let (client, server, serverMux, clientMux) = try await makeClientAndServerPair(initialMaxStreamDataBidi: 0)
+        defer {
+            client.close(promise: nil)
+            server.close(promise: nil)
+            withExtendedLifetime(serverMux) {}
+        }
+        let address = try XCTUnwrap(server.localAddress)
+        let connection = try await clientMux.createNewConnection(
+            serverName: try XCTUnwrap(address.ipAddress),
+            remoteAddress: address,
+            inboundStreamInitializer: { channel in channel.close() }
+        )
+        let stream = try await connection.createBidirectionalStream { initializer in
+            initializer.channel.eventLoop.makeSucceededFuture(initializer.channel)
+        }
+
+        let retained = NIOLockedValueBox(0)
+        let released = self.expectation(description: "Reset releases the blocked write")
+        try await stream.setOption(
+            QUICStreamWriteRetentionOption(),
+            value: { count, release in
+                try retained.withLockedValue { bytes in
+                    guard bytes + count <= 8 else { throw BudgetError.full }
+                    bytes += count
+                }
+                release.whenSuccess {
+                    retained.withLockedValue { $0 -= count }
+                    released.fulfill()
+                }
+            }
+        ).get()
+
+        // The write completes, but the peer has granted no credit for the flushed bytes.
+        try await stream.writeAndFlush(ByteBuffer(repeating: 1, count: 8))
+        do {
+            try await stream.writeAndFlush(ByteBuffer(integer: UInt8(2)))
+            XCTFail("A second write exceeded the eight-byte budget")
+        } catch BudgetError.full {}
+        XCTAssertEqual(retained.withLockedValue { $0 }, 8)
+
+        let code = try XCTUnwrap(QUICApplicationErrorCode(42))
+        stream.triggerUserOutboundEvent(QUICResetStreamEvent(code: code), promise: nil)
+        await self.fulfillment(of: [released], timeout: 2)
+        XCTAssertEqual(retained.withLockedValue { $0 }, 0)
+    }
 
     // MARK: - async-wrapper body transfer
 

@@ -13,7 +13,7 @@
 //===----------------------------------------------------------------------===//
 
 import Logging
-import NIOCore
+public import NIOCore
 import NIOQUICHelpers
 @_spi(Essentials) @_spi(ProtocolProvider) import SwiftNetwork
 import Synchronization
@@ -38,6 +38,15 @@ private enum LogLevel {
     case trace
     case warning
     case error
+}
+
+/// Reserve storage on the stream event loop before each nonempty write. Throw to refuse the write.
+/// The future signals release of the backing bytes, including on reset. It does not signal delivery.
+@available(anyAppleOS 27, *)
+public struct QUICStreamWriteRetentionOption: ChannelOption {
+    public typealias Value = (@Sendable (Int, EventLoopFuture<Void>) throws -> Void)?
+
+    public init() {}
 }
 
 /// `QUICChannelStreamHandler` is the bridge between SwiftNetwork and our code on the application-side;
@@ -104,7 +113,8 @@ final class QUICChannelStreamHandler: ExternalInboundStreamLinkage, @unchecked S
     #endif
     private let maxReadBytes: Int
     private var bufferedReadData: ByteBuffer = ByteBuffer()
-    private var bufferedWriteData: TinyArray<ByteBuffer> = []
+    private var writeRetention: QUICStreamWriteRetentionOption.Value = nil
+    private var bufferedWriteData: TinyArray<PendingWrite> = []
     /// Stores as a UInt16 to reduce the memory footprint
     private var _keepAliveInterval: UInt16? = nil
 
@@ -417,6 +427,7 @@ final class QUICChannelStreamHandler: ExternalInboundStreamLinkage, @unchecked S
                     applicationErrorCode: errorCode
                 ) {
                 case .sendReset(let error):
+                    self.bufferedWriteData = []
                     if self.understandsStopSending {
                         self.callouts.add(.streamStopSending(self, code: errorCode), in: &eventContext)
                         if self.streamStateMachine.hasReceivedFin {
@@ -946,6 +957,43 @@ final class QUICChannelStreamHandler: ExternalInboundStreamLinkage, @unchecked S
         self.isActive
     }
 
+    private final class RetainedWrite {
+        let bytes: UnsafeMutableRawBufferPointer
+        let released: EventLoopPromise<Void>
+
+        init(copying buffer: ByteBuffer, released: EventLoopPromise<Void>) {
+            self.released = released
+            self.bytes = .allocate(byteCount: buffer.readableBytes, alignment: MemoryLayout<UInt8>.alignment)
+            buffer.withUnsafeReadableBytes { self.bytes.copyMemory(from: $0) }
+        }
+
+        deinit {
+            self.bytes.deallocate()
+            // SwiftNetwork may drop its last reference while holding the event context.
+            let released = self.released
+            released.futureResult.eventLoop.execute { released.succeed(()) }
+        }
+    }
+
+    private enum PendingWrite {
+        case buffered(ByteBuffer)
+        case retained(RetainedWrite)
+
+        var readableBytes: Int {
+            switch self {
+            case .buffered(let buffer): buffer.readableBytes
+            case .retained(let write): write.bytes.count
+            }
+        }
+
+        func makeFrame() -> Frame {
+            switch self {
+            case .buffered(let buffer): return Frame(copyBuffer: buffer.readableBytesUInt8Span)
+            case .retained(let write): return Frame(customBuffer: write.bytes, owner: write)
+            }
+        }
+    }
+
     /// Write multiple buffers to the QUIC stream as a single `FrameArray`, optionally setting FIN.
     ///
     /// - Parameters:
@@ -953,48 +1001,32 @@ final class QUICChannelStreamHandler: ExternalInboundStreamLinkage, @unchecked S
     ///   - fin: Whether to set the FIN flag on the last frame, signalling end of stream.
     /// - Returns: `true` if the write was accepted, `false` if the stream is in a state that
     ///   prevents writing (e.g. already finished or reset).
-    internal func writeBuffersToStream(
-        _ buffers: some BidirectionalCollection<ByteBuffer>,
+    private func writeBuffersToStream(
+        _ buffers: TinyArray<PendingWrite>,
         fin: Bool = false,
         in eventContext: inout NetworkContext.EventContext
     ) -> Bool {
         self.eventLoop.preconditionInEventLoop()
         log("writeBuffersToStream")
         do {
-            var frameArray = FrameArray(capacity: buffers.count)
-            var totalBytes = 0
             guard buffers.count > 0 || fin else { return true }
             if fin {
-                if buffers.count > 0 {
-                    var index = 0
-                    for buffer in buffers {
-                        totalBytes += buffer.readableBytes
-                        if index == buffers.count - 1 {
-                            var frame = Frame(copyBuffer: buffer.readableBytesUInt8Span)
-                            frame.connectionComplete = true
-                            frameArray.add(frame: frame)
-                        } else {
-                            frameArray.add(frame: Frame(copyBuffer: buffer.readableBytesUInt8Span))
-                        }
-                        index += 1
-                    }
-                } else {
-                    var frame = Frame(count: 0)
-                    frame.connectionComplete = true
-                    frameArray.add(frame: frame)
-                }
                 let _ = try self.streamStateMachine.sendFin()
-            } else {
-                for buffer in buffers where buffer.readableBytes > 0 {
-                    totalBytes += buffer.readableBytes
-                    frameArray.add(frame: Frame(copyBuffer: buffer.readableBytesUInt8Span))
-                }
-
-                if totalBytes == 0 {
-                    assert(frameArray.isEmpty, "If there's no bytes to stream we expect the frame array to be empty")
-                    return true
-                }
             }
+            var frameArray = FrameArray(capacity: buffers.count)
+            var totalBytes = 0
+            for (index, buffer) in buffers.enumerated() where fin || buffer.readableBytes > 0 {
+                totalBytes += buffer.readableBytes
+                var frame = buffer.makeFrame()
+                if fin && index == buffers.count - 1 { frame.connectionComplete = true }
+                frameArray.add(frame: frame)
+            }
+            if fin && buffers.isEmpty {
+                var frame = Frame(count: 0)
+                frame.connectionComplete = true
+                frameArray.add(frame: frame)
+            }
+            guard !frameArray.isEmpty else { return true }
             log("write \(frameArray.count) frames, \(totalBytes) bytes, fin: \(fin)")
 
             switch self.swiftNetworkStreamHandle.invokeSendStreamData() {
@@ -1145,6 +1177,7 @@ final class QUICChannelStreamHandler: ExternalInboundStreamLinkage, @unchecked S
         case .cleanupOnly:
             break
         case .shutdownBoth:
+            self.bufferedWriteData = []
             self.log(
                 "shutdownStream shutting down in both directions, applicationErrorCode: \(String(describing: applicationErrorCode))"
             )
@@ -1180,6 +1213,7 @@ final class QUICChannelStreamHandler: ExternalInboundStreamLinkage, @unchecked S
             self.log("shutdownStream read side already reset by peer")
 
         case .sendReset(let code, let streamFullyClosed):
+            self.bufferedWriteData = []
             // Close the write side by sending RESET_STREAM.
             // Per RFC 9000 §3.4, send and receive are independent state machines,
             // so we always use the graceful path regardless of the read side's state.
@@ -1283,6 +1317,10 @@ extension QUICChannelStreamHandler: Channel, ChannelCore {
     @inlinable
     func _getOption0<Option: ChannelOption>(_ option: Option) throws -> Option.Value {
         self.eventLoop.preconditionInEventLoop()
+        if option is QUICStreamWriteRetentionOption {
+            guard let value = self.writeRetention as? Option.Value else { throw ChannelError.operationUnsupported }
+            return value
+        }
         if option is ChannelOptions.Types.QUICStreamIDChannelOption {
             return self.streamID!.rawValue as! Option.Value
         }
@@ -1307,6 +1345,13 @@ extension QUICChannelStreamHandler: Channel, ChannelCore {
     @inlinable
     func _setOption0<Option: ChannelOption>(_ option: Option, value: Option.Value) throws {
         self.eventLoop.preconditionInEventLoop()
+        if option is QUICStreamWriteRetentionOption {
+            guard let observer = value as? QUICStreamWriteRetentionOption.Value else {
+                throw ChannelError.operationUnsupported
+            }
+            self.writeRetention = observer
+            return
+        }
         if option is ChannelOptions.Types.HalfCloseOnStopSendingChannelOption {
             self.understandsStopSending = value as! Bool
             return
@@ -1389,9 +1434,26 @@ extension QUICChannelStreamHandler: Channel, ChannelCore {
     func write0(_ data: NIOAny, promise: EventLoopPromise<Void>?) {
         self.eventLoop.preconditionInEventLoop()
         self.log("ChildChannel write0")
-        // TODO: Make sure the writes are batched
         let write = self.unwrapData(data, as: ByteBuffer.self)
-        self.bufferedWriteData.append(write)
+        if let observe = self.writeRetention, write.readableBytes > 0 {
+            let released = self.eventLoop.makePromise(of: Void.self)
+            do {
+                guard !self.isClosed, !self.streamStateMachine.isSendFinished else { throw ChannelError.outputClosed }
+                try observe(write.readableBytes, released.futureResult)
+                guard !self.isClosed, !self.streamStateMachine.isSendFinished else { throw ChannelError.outputClosed }
+            } catch {
+                released.succeed(())
+                if let promise {
+                    promise.fail(error)
+                } else {
+                    self.pipeline.fireErrorCaught(error)
+                }
+                return
+            }
+            self.bufferedWriteData.append(.retained(RetainedWrite(copying: write, released: released)))
+        } else {
+            self.bufferedWriteData.append(.buffered(write))
+        }
         promise?.succeed()
     }
 
@@ -1435,6 +1497,8 @@ extension QUICChannelStreamHandler: Channel, ChannelCore {
         }
         self.log("_close error: \(String(describing: error))")
         self.isClosed = true
+        self.bufferedWriteData = []
+        self.writeRetention = nil
 
         // A stream can be closed before it ever became active, e.g. its flow was attached in the
         // same read batch in which the connection tore down. Then it doesn't see 'channelInactive'
