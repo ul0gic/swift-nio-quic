@@ -419,6 +419,63 @@ struct QUICConnectionChannelTests {
             channel.embeddedEventLoop.run()
             try channel.closeFuture.wait()
         }
+
+        @available(anyAppleOS 27, *)
+        @Test(arguments: [true, false])
+        func channelIsInactiveWhileStreamsAreClosing(closedByPeer: Bool) throws {
+            let connection = RecordingConnection()
+            let recorder = LifecycleRecorder()
+            let channel = try makeChannel(connection: connection) {
+                $0.pipeline.addHandler(recorder)
+            }
+            #expect(channel.isActive)
+
+            // Hold up channelInactive on an outstanding stream-close future.
+            let streamClose = channel.eventLoop.makePromise(of: Void.self)
+            connection.streamCloseFutures = [streamClose.futureResult]
+
+            if closedByPeer {
+                channel.connectionView.connectionClosed(error: nil)
+                channel.connectionView.drainOutboundAndReconcileLifecycle()
+            } else {
+                channel.close(promise: nil)
+            }
+
+            // Handlers seeing their streams close can tell that the connection is going away.
+            #expect(!channel.isActive)
+            #expect(recorder.inactiveCount == 0)
+
+            streamClose.succeed()
+            channel.embeddedEventLoop.run()
+            try channel.closeFuture.wait()
+            #expect(recorder.inactiveCount == 1)
+        }
+
+        @available(anyAppleOS 27, *)
+        @Test
+        func handshakeAndPeerCloseInSameDrainLeaveChannelInactiveWhileStreamsClose() throws {
+            let connection = RecordingConnection()
+            let recorder = LifecycleRecorder()
+            let channel = try makeChannel(connection: connection)
+            let ready = channel.eventLoop.makePromise(of: Void.self)
+            channel.transportView.initialize(readyPromise: ready, handshakePromise: nil) {
+                $0.pipeline.addHandler(recorder)
+            }
+            try ready.futureResult.wait()
+
+            let streamClose = channel.eventLoop.makePromise(of: Void.self)
+            connection.streamCloseFutures = [streamClose.futureResult]
+            channel.connectionView.handshakeCompleted(peerMaxDatagramFrameSize: 0)
+            channel.connectionView.connectionClosed(error: nil)
+            channel.connectionView.drainOutboundAndReconcileLifecycle()
+
+            #expect(!channel.isActive)
+            #expect(recorder.inactiveCount == 0)
+            streamClose.succeed()
+            channel.embeddedEventLoop.run()
+            try channel.closeFuture.wait()
+            #expect(recorder.inactiveCount == 1)
+        }
     }
 
     // MARK: Transport View

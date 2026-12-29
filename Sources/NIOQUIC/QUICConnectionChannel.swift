@@ -672,6 +672,7 @@ extension QUICConnectionChannel where Consumer: ~Copyable {
 
     private func _connectionClosed(error: (any Error)?) {
         self.eventLoop.assertInEventLoop()
+        self._isActive.store(false, ordering: .releasing)
         self._lifecycle.connectionClosed(error: error)
         self.drainAndReconcileLifecycle()
     }
@@ -701,6 +702,7 @@ extension QUICConnectionChannel where Consumer: ~Copyable {
         }
 
         guard continueClosing else { return }
+        self._isActive.store(false, ordering: .releasing)
 
         if let promise {
             self.closePromise.futureResult.cascade(to: promise)
@@ -830,6 +832,9 @@ extension QUICConnectionChannel where Consumer: ~Copyable {
     fileprivate func fireChannelInactiveNow(error: (any Error)? = nil) {
         self.eventLoop.assertInEventLoop()
 
+        // A pending activation can fire in the same drain as the close.
+        self._isActive.store(false, ordering: .releasing)
+
         // Stop accepting more inbound streams.
         switch self._streamInitializer.take() {
         case .multiplexer(let continuation):
@@ -870,7 +875,6 @@ extension QUICConnectionChannel where Consumer: ~Copyable {
     private func completeChannelInactive(error: (any Error)?) {
         self.eventLoop.assertInEventLoop()
         self._lifecycle.closed()
-        self._isActive.store(false, ordering: .releasing)
 
         // Datagram writes buffered while waiting for the peer's advertisement will never be sent.
         self._failBufferedDatagramWrites()
@@ -938,6 +942,7 @@ extension QUICConnectionChannel where Consumer: ~Copyable {
         }
 
         guard shouldClose else { return }
+        self._isActive.store(false, ordering: .releasing)
 
         // No drain before the close: the parent channel is already inactive so nothing can
         // be written. The close is only here to drive the connection's state machine so streams
@@ -967,6 +972,7 @@ extension QUICConnectionChannel where Consumer: ~Copyable {
             // that path's own completeChannelInactive finish the job.
             _ = self._connection.closeAllStreams()
         case .forceThroughNow:
+            self._isActive.store(false, ordering: .releasing)
             // Stop the stream handlers aggressively (sets each to disconnected and detaches from
             // the lower protocol). Their own closeFutures may resolve on a later tick, but we
             // don't wait — that's the whole point of force-close.
