@@ -43,17 +43,24 @@ import NIOQUICHelpers
 @available(anyAppleOS 27, *)
 final class QUICCallouts {
     private var queue: Deque<QUICCallout>
+    private let releaseConnection: (@Sendable () -> Void)?
 
     #if DEBUG
     /// How many of ``enter(as:_:)``, ``callFramework(_:)`` and scheduler tasks are running.
     private var stackDepth: Int
     #endif
 
-    init() {
+    init(releaseConnection: (@Sendable () -> Void)? = nil) {
+        self.releaseConnection = releaseConnection
         self.queue = []
         #if DEBUG
         self.stackDepth = 0
         #endif
+    }
+
+    deinit {
+        // The context scheduler and each stream retain the callouts past channel closure.
+        self.releaseConnection?()
     }
 
     #if DEBUG

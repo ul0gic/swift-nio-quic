@@ -149,6 +149,10 @@ public struct QUICConfiguration: Sendable {
     /// The strings for application-layer protocol negotiation (ALPN).
     public var applicationProtocols: [String]
 
+    /// Throw to refuse a connection before setup. The returned closure runs once after the transport and its streams
+    /// release the connection context, possibly after channel closure and on a different thread.
+    public var reserveConnection: (@Sendable () throws -> (@Sendable () -> Void))?
+
     /// How many bytes the peer may initially send on the connection. Defaults to 16 MiB.
     public var initialMaxData: Int = 16_777_216
     /// Keep the initial receive windows when renewing connection and stream credit.

@@ -372,9 +372,9 @@ final class SwiftNetworkQUICConnection<Consumer: QUICStreamConsumer & ~Copyable>
 
         self.activeSCIDs = [sourceConnectionID]
 
+        let callouts = QUICCallouts(releaseConnection: try configuration.reserveConnection?())
         var swiftNetworkParameters = SwiftNetwork.Parameters()
         self.eventLoop = eventLoop
-        let callouts = QUICCallouts()
         self.callouts = callouts
         let networkContext = NetworkContext(
             identifier: "swift-nio-quic-context-\(self.role.description)",
