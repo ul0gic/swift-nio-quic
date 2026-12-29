@@ -67,6 +67,7 @@ extension TLSProtocol.Options {
         var options = SwiftTLSProtocol.Options()
         options.applicationProtocols = config.applicationProtocols
         options.serverName = serverName
+        options.tlsOptions.expectedServerName = config.enforceServerName ? serverName : nil
         options.tlsOptions.keyExchangeGroup = config.keyExchangeGroup.swiftTLSKeyExchangeGroup
 
         switch authConfig {
